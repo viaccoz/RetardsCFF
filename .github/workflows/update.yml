@@ -1,0 +1,82 @@
+name: Données et site
+
+# Downloads the Ist-Daten from archive.opentransportdata.swiss (from 1.1.2025),
+# builds the site data and deploys docs/ to GitHub Pages. Nothing is committed:
+# the data lives only in the Pages deployment and in the Actions cache.
+#
+# The cache (.cache/, per-day aggregates, ~1.5 GB) avoids re-downloading
+# ~1.3 GB per month at every run. GitHub evicts caches unused for 7 days, hence
+# the weekly schedule; without a cache the full rebuild takes about 1 hour.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # every Monday; new months appear in the archive after month end
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["docs/**", "pipeline/**", ".github/workflows/update.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: funzip (Deflate64 members of some archive months)
+        run: command -v funzip || (sudo apt-get update && sudo apt-get install -y unzip)
+
+      - name: Restore cache of processed days
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: istdaten-restore-${{ github.run_id }} # never matches: always use the newest cache
+          restore-keys: istdaten-
+
+      - name: Download and aggregate Ist-Daten (since 2025-01)
+        # second attempt resumes from the cached days if a month hit a transient error
+        run: |
+          python pipeline/ingest.py --latest --since 2025-01 --jobs 4 ||
+          python pipeline/ingest.py --latest --since 2025-01 --jobs 4
+
+      - name: Save cache of processed days
+        # keep the progress of a partial or failed run; the key changes only when
+        # new days were processed, so unchanged runs do not store another 1.5 GB copy
+        if: always() && hashFiles('.cache/days/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: istdaten-${{ hashFiles('.cache/days/**') }}
+
+      - name: Stations (coordinates + cantons)
+        run: python pipeline/stations.py
+
+      - name: Build site data
+        run: python pipeline/build_site.py
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

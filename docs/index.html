@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retards ferroviaires en Suisse</title>
+<meta name="description" content="Carte historique des retards et suppressions de trains en Suisse, par gare, par canton et par ligne, à partir des données réelles d'exploitation (opentransportdata.swiss).">
+<!-- Third-party libraries from unpkg, pinned versions + Subresource Integrity:
+     the browser refuses a file whose content differs from these hashes. -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23c8102e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Retards ferroviaires en Suisse</h1>
+    <p class="sub" id="span">Chargement des données…</p>
+  </div>
+  <nav class="controls">
+    <label>Indicateur
+      <select id="metric">
+        <option value="late3">Arrivées ≥ 3 min de retard</option>
+        <option value="late6">Arrivées ≥ 6 min de retard</option>
+        <option value="late15">Arrivées ≥ 15 min de retard</option>
+        <option value="avg">Retard moyen à l'arrivée</option>
+        <option value="med">Retard médian à l'arrivée</option>
+        <option value="canc">Arrêts supprimés</option>
+      </select>
+    </label>
+    <label>Gares
+      <select id="size">
+        <option value="all">Toutes</option>
+        <option value="ir">Desservies par IR ou IC</option>
+        <option value="ic">Desservies par IC / EC</option>
+      </select>
+    </label>
+    <label>Du <select id="from"></select></label>
+    <label>au <select id="to"></select></label>
+    <span class="quick">
+      <button data-q="3">3 mois</button>
+      <button data-q="12">12 mois</button>
+      <button data-q="all">Tout</button>
+    </span>
+  </nav>
+</header>
+
+<main>
+  <section class="mapwrap">
+    <div id="map"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Cantons <span class="hint">clic = filtrer</span></h2>
+      <ol id="cantons" class="bars"></ol>
+    </div>
+    <div class="card">
+      <h2>Gares les plus touchées <span class="hint" id="stHint"></span></h2>
+      <ol id="stations" class="bars"></ol>
+    </div>
+  </aside>
+
+  <section class="card chartcard">
+    <div class="charthead">
+      <h2 id="chartTitle">Évolution — Suisse</h2>
+      <button id="reset" hidden>× retour à la Suisse</button>
+    </div>
+    <div class="chartbox"><canvas id="chart"></canvas></div>
+  </section>
+
+  <section class="card linecard" id="line">
+    <div class="charthead">
+      <h2>Suivre un trajet</h2>
+      <span class="hint">sur la période choisie en haut de page</span>
+    </div>
+    <div class="linecontrols">
+      <label>De <select id="lnFrom"></select></label>
+      <label>À <select id="lnTo"></select></label>
+      <label>Départ <select id="lnTime"></select></label>
+      <label>Jours
+        <select id="lnDays">
+          <option value="all">Tous</option>
+          <option value="wk">Lun – ven</option>
+          <option value="we">Sam – dim</option>
+        </select>
+      </label>
+    </div>
+    <p class="lnmsg" id="lnMsg"></p>
+    <div class="kpis" id="lnKpis"></div>
+    <div class="chartbox"><canvas id="lnChart"></canvas></div>
+    <div class="tablewrap"><table class="worst" id="lnWorst"></table></div>
+  </section>
+
+  <section class="card notes">
+    <h2>Méthode</h2>
+    <ul>
+      <li>Source : <a href="https://archive.opentransportdata.swiss/actual_data_archive.htm">Ist-Daten</a>
+        (données réelles d'exploitation) de la Plateforme open data pour la mobilité en Suisse. Seuls les trains
+        (<code>PRODUKT_ID = Zug</code>) et les gares suisses sont retenus.</li>
+      <li>Retard = heure d'arrivée mesurée (statut <code>REAL</code>) − heure d'arrivée prévue, à chaque gare
+        desservie. Le seuil de 3 minutes correspond à la définition de la ponctualité des CFF.</li>
+      <li>Suppressions = arrêts prévus marqués « supprimé ». Les données ne distinguent pas une suppression
+        planifiée (travaux) d'un incident.</li>
+      <li>Taille des gares : « IR ou IC » = au moins 4 arrêts IR, IC, EC, ICE, TGV, RJX, EN ou NJ par jour en
+        moyenne sur la période ; « IC / EC » = idem sans les IR.</li>
+      <li>Retard médian : la moitié des arrivées ont moins de retard que cette valeur. Il est estimé à partir
+        d'un histogramme (classes de 30 s à 15 min), donc à quelques secondes près ; il peut être négatif si la
+        majorité des trains arrivent en avance. Moins sensible aux gros incidents que le retard moyen.</li>
+      <li>Suivi de trajet : tous les trains directs (sauf S-Bahn) entre les deux gares choisies, retard à la minute
+        près. Un départ est identifié par son heure prévue à la gare de départ et sa ligne.</li>
+      <li>Train supprimé (suivi de trajet) : on compte le retard du voyageur qui prend le premier train direct
+        partant réellement à l'heure prévue ou après, quelle que soit la ligne : son arrivée réelle moins l'arrivée
+        prévue du train supprimé (ex. 8h00 supprimé, prochain à 8h30 à l'heure → +30 min). Ce retard entre dans
+        les pourcentages, la moyenne et la médiane. En violet sur le graphique. Si aucun train ne part dans les
+        2 heures (ligne interrompue, p. ex. travaux avec bus de remplacement, absents des données), la suppression
+        est comptée comme interruption, hors statistiques de retard.</li>
+      <li>Les trajets sans données temps réel sont absents des Ist-Daten. Les gares à très faible trafic sont masquées.</li>
+      <li>Taille des cercles ∝ nombre d'arrêts sur la période ; couleur = indicateur choisi.</li>
+    </ul>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/chart.js@4.4.1/dist/chart.umd.js"
+        integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG" crossorigin="anonymous"></script>
+<script src="app.js"></script>
+</body>
+</html>
